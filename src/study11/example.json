@@ -1,0 +1,90 @@
+{
+  "df": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 58,
+    "booked": 122,
+    "grants": 105,
+    "lost": 10,
+    "absent": 7
+  },
+  "v10": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 59,
+    "booked": 114,
+    "grants": 105,
+    "lost": 2,
+    "absent": 7
+  },
+  "flat": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 55,
+    "booked": 140,
+    "grants": 126,
+    "lost": 6,
+    "absent": 8
+  },
+  "P731": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 60,
+    "booked": 143,
+    "grants": 132,
+    "lost": 4,
+    "absent": 7
+  },
+  "C731": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 58,
+    "booked": 125,
+    "grants": 112,
+    "lost": 8,
+    "absent": 5
+  },
+  "mbd": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 48,
+    "booked": 105,
+    "grants": 90,
+    "lost": 10,
+    "absent": 5
+  },
+  "screen": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 51,
+    "booked": 53,
+    "grants": 51,
+    "lost": 1,
+    "absent": 1
+  },
+  "VTUDA-G": {
+    "session": "porto:20130814_0830",
+    "seed": 1461,
+    "pair_hash": "00ce8573f8ce505a3b6d919284e125b8cf411619355c78871912a39752f5b7e2",
+    "admitted": 104,
+    "delivered": 51,
+    "booked": 132,
+    "grants": 120,
+    "lost": 6,
+    "absent": 6
+  }
+}

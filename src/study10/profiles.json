@@ -1,0 +1,30 @@
+{
+  "url": "https://github.com/Azure/AzurePublicDataset/releases/download/dataset-functions-2019/azurefunctions_dataset2019_azurefunctions-dataset2019.tar.xz",
+  "archive_sha": "aff8b3ca7240a41a109e4ee598e0a96e45fcb92e7b8395ac19cb3748cd260d89",
+  "day": "function_durations_percentiles.anon.d02.csv",
+  "day_sha": "4986df9ca6284d21c79767ebabbf2ce7851cf26bfbb6bedbd39e44e5fa127af6",
+  "bad_rows": [],
+  "split": "Owner modulo 100, V8",
+  "cold_start": "training day 1 median",
+  "train": {
+    "n": 30941,
+    "warm": 26680,
+    "cold": 4261,
+    "sha256": "0fd6de5e86fe86929ceff599d5f39e927adfaeca310301ef46b5a8500c59ceb2",
+    "ordered_IDs": "fe0dd28c071f38df5bfd9d6b9117b6cf625743fefb52b0afcf1e7021231be6eb"
+  },
+  "val": {
+    "n": 10005,
+    "warm": 8650,
+    "cold": 1355,
+    "sha256": "4158db7148a80f08648207239936f39b981798864f98a7554f778a0aae6b0da1",
+    "ordered_IDs": "3fb91d9a43c34684eafbbb7f45ffc0bec073591fe1ec46567b4c214270f36130"
+  },
+  "test": {
+    "n": 9148,
+    "warm": 7842,
+    "cold": 1306,
+    "sha256": "0f70270315a1acb66234f6ea649510041aeeec3aa3af45bd5d7194d07645a65d",
+    "ordered_IDs": "a2f5442444f3dce23e897f89be6331d23f9a11ca35174c920c7b978f72b26cb3"
+  }
+}
