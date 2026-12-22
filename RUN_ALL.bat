@@ -1,13 +1,10 @@
 @echo off
 setlocal
-pushd "%~dp0" || exit /b 1
-if not defined DAGFLEET_V11_PYTHON set "DAGFLEET_V11_PYTHON=python"
-if "%~1"=="" (
-    "%DAGFLEET_V11_PYTHON%" -B -X utf8 run.py --replay
-) else (
-    "%DAGFLEET_V11_PYTHON%" -B -X utf8 run.py %*
+cd /d "%~dp0"
+python -B -X utf8 -u run.py --all %*
+if errorlevel 1 (
+  echo Replay failed. Install requirements.txt in your Python environment and check the message above.
+  pause
+  exit /b 1
 )
-set "result=%ERRORLEVEL%"
-popd
-if "%~1"=="" if not "%DAGFLEET_NO_PAUSE%"=="1" pause
-exit /b %result%
+pause

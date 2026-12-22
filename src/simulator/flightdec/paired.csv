@@ -1,0 +1,2 @@
+month,dates,jobs,old_delivered,new_delivered,delta_jobs,old_daily_pct,new_daily_pct,delta_pp,lower,upper,wins,losses,ties
+dec,28,30720,14490,14548,58,47.063479575856114,47.199577941997646,0.1360983661415298,-0.11238423346380633,0.3845809657468659,16,10,2

@@ -1,89 +1,155 @@
-'''Run the DAGFleet paper experiments from a clean extraction.'''
-import argparse
-from hashlib import sha256
+"""Run the ICCCN DAGFleet experiments with Python 3.10 and the supplied inputs."""
+
 import os
-from pathlib import Path
-import subprocess
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SRC = ROOT / "src"
-PYTHON = [sys.executable, "-B", "-X", "utf8", "-u"]
+sys.path.insert(0, str(ROOT / "src"))
+for key in (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+):
+    os.environ[key] = "1"
+os.environ["DAGFLEET_OFFLINE"] = "1"
+
+import argparse
+import csv
+import gzip
+from datetime import datetime
+from concurrent.futures import ProcessPoolExecutor
+from itertools import groupby
+from multiprocessing import freeze_support
 
 
-def integrity():
-    lines = (ROOT / "SHA256SUMS").read_text(encoding="utf8").splitlines()
-    for line in lines:
-        digest, rel = line.split("  ", 1)
-        path = (ROOT / rel).resolve()
-        if not path.is_relative_to(ROOT) or sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError(f"File check failed for {rel}. Extract an unchanged copy.")
-    print(f"Verified {len(lines)} files.", flush=True)
+def reference(name="replays"):
+    with gzip.open(ROOT / "reference" / (name + ".csv.gz"), "rt", encoding="utf8") as handle:
+        yield from csv.DictReader(handle)
 
 
-def command(*args):
-    args = list(map(str, args))
-    print("Running", " ".join(args), flush=True)
-    env = dict(os.environ, PYTHONPATH="", PYTHONOPTIMIZE="", PYTHONDONTWRITEBYTECODE="1",
-               DAGFLEET_OFFLINE="1", PYTHONUTF8="1")
-    subprocess.run(PYTHON + args, cwd=SRC, env=env, check=True)
+def evaluate(row):
+    from dagfleet import sample
+    from probe import probe
+
+    session, seed = row["session"], int(row["seed"])
+    if "panel" not in row:
+        result = probe(("burst", session, seed))
+    else:
+        result = sample((row["panel"], row["arm"], session, seed))
+    diff = {
+        k: (v, str(result.get(k)))
+        for k, v in row.items()
+        if k not in ("arm", "panel") and str(result.get(k)) != v
+    }
+    return result, diff
 
 
-def experiments(root, workers, train):
-    test = root / "test"
-    models = SRC / "study11/actors"
-    force = ["--models", SRC / "study11/virtual"]
-    if train:
-        models = root / "actors"
-        command("-m", "study11.learn", "--workers", workers, "--out", models)
-        force = ["--train"]
-
-    def phase(name, *args):
-        command("-m", "study11." + name, "--workers", workers, "--out", root / name, *args)
-
-    command("-m", "study11.evaluate", "--workers", workers, "--out", test, "--actors", models)
-    phase("sensitivity", "--main", test)
-    phase("fusion", "--main", test)
-    phase("monthend", "--actors", models)
-    phase("booking", "--primary", root)
-    command("check_release.py", "june", root, workers)
-    command("-m", "study11.virtual_force", "--workers", workers, "--out", root / "virtual",
-            "--primary", test, "--secondary", root / "monthend", *force)
-    command("-m", "study11.approach_audit", "--test", test)
+def replay(target, workers, quick=False):
+    target.mkdir(parents=True, exist_ok=True)
+    errors = 0
+    with ProcessPoolExecutor(workers) as pool:
+        for dataset in ("replays", "contact"):
+            rows = list(reference(dataset))
+            if quick:
+                rows = [
+                    next(group)
+                    for _, group in groupby(rows, lambda d: (d.get("panel"), d.get("arm")))
+                ]
+            print(
+                "Replaying", len(rows), dataset, "cases with", workers, "processes.", flush=True
+            )
+            with (
+                (target / (dataset + ".csv.gz")).open("wb") as raw,
+                gzip.open(raw, "wt", newline="", encoding="utf8") as stream,
+            ):
+                fields = list(rows[0])
+                if dataset == "replays":
+                    fields += ["min_margin", "min_sep", "max_vz", "policy_s", "decisions"]
+                writer = csv.DictWriter(stream, fields, lineterminator="\n")
+                writer.writeheader()
+                for i, (ref, (actual, diff)) in enumerate(
+                    zip(rows, pool.map(evaluate, rows, chunksize=1 if quick else 5)), 1
+                ):
+                    v = {k: ref[k] if k in ("panel", "arm") else actual[k] for k in fields}
+                    writer.writerow(v)
+                    if diff:
+                        errors += 1
+                        if errors <= 12:
+                            print(
+                                "Mismatch:",
+                                ref.get("panel"),
+                                ref.get("arm"),
+                                ref["session"],
+                                ref["seed"],
+                                diff,
+                                flush=True,
+                            )
+                    if i % 1000 == 0 or i == len(rows):
+                        print(f"  {i}/{len(rows)}", flush=True)
+    if errors:
+        raise RuntimeError(f"{errors} replay rows differ from the recorded counts. See {target}")
+    print("Matched the archived replay fields.", flush=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--verify", action="store_true", help="validate the archive and run small CPU tests (default)")
-    mode.add_argument("--replay", action="store_true", help="run all V11 evaluation stages with selected weights")
-    mode.add_argument("--train", action="store_true", help="retrain PPO-C and GRU models and run the evaluation")
-    mode.add_argument("--plots", action="store_true", help="redraw the seven experimental figures from packaged records")
-    default = min(24, max(5, (os.cpu_count() or 6) // 2))
-    parser.add_argument("--workers", type=int, default=os.environ.get("DAGFLEET_WORKERS", default))
-    parser.add_argument("--out", type=Path, help="new output folder, relative to the package or absolute")
-    args = parser.parse_args()
     if not __debug__:
-        parser.error("Do not disable Python assertions.")
-    if args.workers < 1 or (args.train and not 5 <= args.workers <= 40):
-        parser.error("Choose a positive worker count. Training requires 5 to 40 workers.")
-    integrity()
-    if not (args.replay or args.train or args.plots):
-        command("check_release.py", "verify")
-        return
-    label = "figures" if args.plots else ("retrained" if args.train else "replay")
-    folder = (ROOT / (args.out or Path("outputs") / label)).resolve()
-    if folder.exists() or folder.is_relative_to(SRC):
-        parser.error(f"Choose a new folder outside src with --out. Refusing to overwrite {folder}")
-    if args.train:
-        command("-c", "import torch; assert torch.cuda.is_available(), 'CUDA required for training'")
-    folder.mkdir(parents=True, exist_ok=False)
-    if args.plots:
-        command("-m", "study11.artwork.plain", "--out", folder)
+        raise RuntimeError("Run without -O to retain the physical checks.")
+    p = argparse.ArgumentParser(description=__doc__)
+    actions = p.add_mutually_exclusive_group()
+    actions.add_argument(
+        "--check",
+        action="store_true",
+        help="Replay one window per panel and configuration plus the contact audit",
+    )
+    actions.add_argument(
+        "--report",
+        action="store_true",
+        help="Recompute the paper comparisons and figures from the bundled records",
+    )
+    actions.add_argument(
+        "--all",
+        action="store_true",
+        help="Run all evaluation windows with the supplied checkpoints, then report",
+    )
+    actions.add_argument(
+        "--train-ppo",
+        action="store_true",
+        help="Fit five PPO-C policies in a separate folder (requires CUDA PyTorch)",
+    )
+    actions.add_argument(
+        "--train-gru",
+        action="store_true",
+        help="Fit five VTUDA predictors in a separate folder (requires PyTorch)",
+    )
+    p.add_argument("--workers", type=int, default=min(24, max(1, (os.cpu_count() or 2) - 2)))
+    args = p.parse_args()
+    if not 1 <= args.workers <= 61:
+        p.error("--workers must be between 1 and 61")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    target = ROOT / "outputs" / stamp
+    print("Output:", target, flush=True)
+    if args.train_gru:
+        from controllers.virtual_force import train
+        import torch
+
+        train(target / "virtual", "cuda:0" if torch.cuda.is_available() else "cpu")
+    elif args.train_ppo:
+        from controllers.learn import study
+
+        study(target / "actors", max(5, min(40, args.workers)))
+    elif args.check:
+        replay(target, args.workers, quick=True)
     else:
-        experiments(folder, args.workers, args.train)
-    print("Completed", folder)
+        if args.all:
+            replay(target, args.workers)
+        from report import generate
+
+        generate(target if args.all else ROOT / "reference", target)
 
 
 if __name__ == "__main__":
+    freeze_support()
     main()

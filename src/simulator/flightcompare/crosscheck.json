@@ -1,0 +1,50 @@
+{
+  "total_aircraft_slots": 337372,
+  "max_abs_error_m_s": 2.4229606099268608e-08,
+  "matching_classifications": true,
+  "panels": [
+    {
+      "panel": "legacy_nov",
+      "aircraft_slots": 84284,
+      "fleet_slots": 21071,
+      "peak_m_s": 17.79783439049457,
+      "max_abs_error_m_s": 1.3830502076928042e-08,
+      "aircraft_slots_unsafe": 862,
+      "fleet_slots_unsafe": 846,
+      "unresolved_at_1001": 92,
+      "unresolved_at_10001": 6,
+      "unresolved_at_100001": 0
+    },
+    {
+      "panel": "legacy_sep",
+      "aircraft_slots": 84548,
+      "fleet_slots": 21137,
+      "peak_m_s": 26.77362255161972,
+      "max_abs_error_m_s": 1.3844532187334835e-08,
+      "aircraft_slots_unsafe": 787,
+      "fleet_slots_unsafe": 772,
+      "unresolved_at_1001": 68,
+      "unresolved_at_10001": 3,
+      "unresolved_at_100001": 0
+    },
+    {
+      "panel": "current_nov",
+      "aircraft_slots": 84444,
+      "fleet_slots": 21111,
+      "peak_m_s": 2.9999540089480456,
+      "max_abs_error_m_s": 7.936865387137004e-09,
+      "aircraft_slots_unsafe": 0,
+      "fleet_slots_unsafe": 0
+    },
+    {
+      "panel": "current_sep",
+      "aircraft_slots": 84096,
+      "fleet_slots": 21024,
+      "peak_m_s": 2.9999772656477544,
+      "max_abs_error_m_s": 2.4229606099268608e-08,
+      "aircraft_slots_unsafe": 0,
+      "fleet_slots_unsafe": 0
+    }
+  ],
+  "reference": "For each aircraft, find all grid crossings on both axes. Compute terrain heights at both ends and the midpoint of every nondegenerate subsegment. Reconstruct the endpoint derivatives from these three heights. Compare with the online analytic bound."
+}

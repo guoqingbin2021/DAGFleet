@@ -1,1 +1,7 @@
-* -text
+* text=auto eol=lf
+*.bat text eol=crlf
+*.gz binary
+*.npy binary
+*.npz binary
+src/system_model/sota_a/upstream/** -text
+src/system_model/sota_b/upstream/** -text

@@ -1,0 +1,3 @@
+-r requirements.txt
+# Optional for fitting PPO-C and the GRU models. Use a CUDA build for PPO-C.
+torch==2.5.1
