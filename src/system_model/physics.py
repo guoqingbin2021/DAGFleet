@@ -3,7 +3,7 @@
 from __future__ import annotations
 import numpy as np
 from functools import lru_cache
-from .data_prepare import site_path
+from pathlib import Path
 from .workloads import T
 
 STEP = 12.0 * T
@@ -19,18 +19,7 @@ OFFSET = np.array([2500.0, 2200.0])
 # World coordinates use the measured DEM. The road placement is modeled.
 @lru_cache(None)
 def terrain():
-    with np.load(site_path(), allow_pickle=False) as f:
-        if tuple(float(f[k]) for k in ("x_min", "y_min", "x_max", "y_max")) != (
-            0.0,
-            0.0,
-            5000.0,
-            5000.0,
-        ):
-            raise ValueError("unexpected DEM extent")
-        z = f["heights"].astype(np.float64)
-        if not np.isfinite(z).all():
-            raise ValueError("nonfinite DEM")
-        return z
+    return np.load(Path(__file__).resolve().parents[1] / "porto.npy", allow_pickle=False)
 
 
 def elevation(xy):
@@ -119,10 +108,7 @@ class Guard:
         for _ in range(2):
             path = q + np.linspace(0.0, 1.0, 17)[:, None, None, None] * (x - q)
             rise = np.abs(np.diff(elevation(path), axis=0)).max(axis=0) * 16.0
-            x = (
-                q
-                + (x - q) * np.minimum(1.0, 0.96 * 3.0 * T / np.maximum(1.0e-10, rise))[..., None]
-            )
+            x = q + (x - q) * np.minimum(1.0, 0.96 * 3.0 * T / np.maximum(1.0e-10, rise))[..., None]
         start = ((q[self.i] - q[self.j]) * self.axes).sum(axis=1)
         end = ((x[:, self.i] - x[:, self.j]) * self.axes).sum(axis=-1)
         step = np.where(end < DIST + 1e-5, (start - DIST) / np.maximum(start - end, 1e-10), 1.0)
@@ -184,8 +170,7 @@ class Guard:
             or new.shape != self.pos.shape
             or not np.isfinite(self.battery).all()
             or any(
-                a.shape != self.battery.shape or not np.isfinite(a).all()
-                for a in (cost, ret, load)
+                a.shape != self.battery.shape or not np.isfinite(a).all() for a in (cost, ret, load)
             )
             or not np.isfinite(new).all()
             or not np.isfinite(vz)

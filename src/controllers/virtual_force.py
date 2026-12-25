@@ -4,7 +4,7 @@ Reference: Liang et al., ICCCN 2023, doi:10.1109/ICCCN58024.2023.10230178.
 Public version: doi:10.17605/OSF.IO/GYFDX, Sec. IV, pp. 9--13.
 The paper describes the force terms and direction but does not supply a
 numerical step in the archived manuscript. We choose it on validation.
-Use run.py --train-gru for centralized one-step predictors. Replaying saved predictors requires no torch.
+Uses five frozen GRU checkpoints for one-step prediction.
 """
 
 from __future__ import annotations
@@ -61,24 +61,6 @@ def feature(past, ids):
 
 
 @lru_cache(None)
-def dataset(part):
-    assert part in ("train", "val")
-    xx = []
-    yy = []
-    ss = sim.sessions(part)
-    assert len(ss) == (42 if part == "train" else 14)
-    for s in ss:
-        frames = sim.obs(part, s)
-        for k in range(59):
-            now = frames[k]
-            future = frames[k + 1]
-            ids = [v for v in now if v in future]
-            if ids:
-                xx.append(feature(frames[max(0, k - HISTORY + 1) : k + 1], ids))
-                yy.extend((future[v] - now[v]) / 90.0 for v in ids)
-    return np.concatenate(xx), np.asarray(yy, dtype=np.float32)
-
-
 def path(folder, seed):
     return folder / ("gru_" + str(seed) + ".npz")
 
@@ -110,158 +92,12 @@ def predict(x, w):
     return z @ w["readout.weight"].T + w["readout.bias"]
 
 
-def options():
-    return dict(
-        training_seeds=list(SEEDS),
-        history=HISTORY,
-        width=HIDDEN,
-        layers=LAYERS,
-        input="Five (position, clipped displacement, change in clipped displacement, present) samples through the current boundary. Leading padding. Output is the next displacement, in 90 m units.",
-        epochs=EPOCHS,
-        batch=BATCH,
-        loss="mean squared displacement per coordinate",
-        optimizer="Adam",
-        lr=LR,
-        clip=1.0,
-        encoder="Three GRU layers. All encoder states initialize their decoder counterparts. One decoder step consumes the last input. Linear readout.",
-        train=sim.sessions("train"),
-        validation=sim.sessions("val"),
-        selection="Minimum validation displacement MSE, earliest tie. Only visible consecutive pairs of the first 59 transitions in each May window enter displacement fitting and validation. No test observations used for fitting or selection.",
-    )
-
-
-def train(out, device):
-    import torch
-    from torch import nn
-
-    torch.set_num_threads(1)
-    torch.use_deterministic_algorithms(True)
-    torch.backends.cudnn.benchmark = False
-    torch.backends.cudnn.allow_tf32 = False
-    torch.backends.cuda.matmul.allow_tf32 = False
-    dev = torch.device(device)
-
-    class Network(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.enc = nn.GRU(7, HIDDEN, LAYERS, batch_first=True)
-            self.dec = nn.GRU(7, HIDDEN, LAYERS, batch_first=True)
-            self.readout = nn.Linear(HIDDEN, 2)
-
-        def forward(self, x):
-            _, h = self.enc(x)
-            a, _ = self.dec(x[:, -1:], h)
-            return self.readout(a[:, 0])
-
-    out.mkdir(parents=True, exist_ok=True)
-    assert not set(sim.sessions("train")).intersection(sim.sessions("val"))
-    train_x, train_y = dataset("train")
-    val_x, val_y = dataset("val")
-    print("Samples", len(train_x), len(val_x), device, flush=True)
-    x, y, v, z = (torch.from_numpy(q).to(dev) for q in (train_x, train_y, val_x, val_y))
-    spec = options() | dict(
-        torch=str(torch.__version__),
-        device=device,
-        training_rows=len(x),
-        validation_rows=len(v),
-        data_sha256=[
-            hashlib.sha256(q.tobytes()).hexdigest() for q in (train_x, train_y, val_x, val_y)
-        ],
-    )
-    (out / "training.json").write_text(json.dumps(spec, indent=2), encoding="utf8")
-    for seed in SEEDS:
-        p = path(out, seed)
-        f = p.with_suffix(".csv")
-        if p.exists() and f.exists():
-            continue
-        assert not p.exists() and not f.exists()
-        torch.manual_seed(seed)
-        net = Network().to(dev)
-        opt = torch.optim.Adam(net.parameters(), lr=LR)
-        rows = []
-        best = float("inf")
-        for ep in range(1, EPOCHS + 1):
-            net.train()
-            total = torch.zeros((), device=dev)
-            for ids in torch.randperm(len(x), device=dev).split(BATCH):
-                opt.zero_grad(set_to_none=True)
-                loss = (net(x[ids]) - y[ids]).square().mean()
-                loss.backward()
-                nn.utils.clip_grad_norm_(net.parameters(), 1.0)
-                opt.step()
-                total += loss.detach() * len(ids)
-            net.eval()
-            with torch.no_grad():
-                pred = net(v)
-                val = (pred - z).square().mean().item()
-                rows.append(
-                    dict(
-                        seed=seed,
-                        epoch=ep,
-                        train_mse=total.item() / len(x),
-                        val_mse=val,
-                        val_rmse_m=90.0 * np.sqrt(val * 2),
-                    )
-                )
-                if val < best:
-                    best = val
-                    weights = {
-                        k: e.detach().cpu().numpy().copy() for k, e in net.state_dict().items()
-                    }
-                    ref = pred.cpu().numpy().copy()
-                    epoch = ep
-        err = np.max(np.abs(predict(val_x, weights) - ref))
-        assert err < 2.0e-5, err
-        np.savez_compressed(p, **weights)
-        from traces.learn.ppo import write
-
-        write(f.parent, f.name, rows)
-        print("Training", seed, epoch, 90.0 * np.sqrt(best * 2), flush=True)
-    check_fit(out)
-
-
-@lru_cache(None)
 def models(folder):
     def model(seed):
         with np.load(path(folder, seed), allow_pickle=False) as a:
             return dict(a)
 
     return [model(seed) for seed in SEEDS]
-
-
-def check_fit(folder):
-    x, y = dataset("val")
-    stats = json.loads((folder / "training.json").read_bytes())
-    assert all(stats[k] == v for k, v in options().items())
-    assert stats["data_sha256"] == [
-        hashlib.sha256(z.tobytes()).hexdigest() for z in (*dataset("train"), x, y)
-    ]
-    outputs = []
-    selected = {}
-    for seed, w in zip(SEEDS, models(folder)):
-        q = path(folder, seed)
-        import csv
-
-        with q.with_suffix(".csv").open() as fp:
-            rows = list(csv.DictReader(fp))
-        assert len(rows) == EPOCHS
-        best = min(rows, key=lambda z: float(z["val_mse"]))
-        out = predict(x, w)
-        assert abs(((out - y) ** 2).mean() - float(best["val_mse"])) < 2.0e-5
-        outputs.append(out)
-        selected[str(seed)] = dict(
-            epoch=int(best["epoch"]),
-            validation_rmse_m=float(best["val_rmse_m"]),
-            weights_sha256=sha(q),
-        )
-    err = (np.mean(outputs, axis=0) - y) * 90.0
-    return dict(
-        selected=selected,
-        validation_pairs=len(x),
-        rmse_m=float(np.sqrt((err**2).sum(1).mean())),
-        mean_euclidean_m=float(norms(err).mean()),
-        persistence_rmse_m=float(np.sqrt((y**2).sum(1).mean()) * 90.0),
-    )
 
 
 def loss(dist):

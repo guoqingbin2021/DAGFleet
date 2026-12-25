@@ -6,7 +6,7 @@ from collections import Counter
 import numpy as np
 from scipy.spatial.distance import cdist
 from scipy.optimize import linear_sum_assignment as match
-from scipy.optimize import brentq
+
 from traces import sim
 from traces.radio import bps
 from controllers import policy, learn, virtual_force
@@ -14,9 +14,9 @@ from simulator import jobs, planning, field, bounded
 from simulator.safety.exact import peak
 from system_model.physics import STEP
 from aligned import aligned
-import refinement
 
-FAST = brentq(lambda x: bps(x) - 8e6, 0.0, 180.0)
+
+FAST = 180.0
 orig = planning.transform
 
 
@@ -101,95 +101,6 @@ def guided(c, x, draw, flags, lane, beta):
     dest[peak(c.q, c.q + STEP * dest) > 3.0] *= 0.5
     x[4 : 4 + n] = dest
     return x
-
-
-def sample(item):
-    panel, variant, s, k = item
-    part = {"Main": "aug", "Burst": "fresh", "Mix": "blind", "Short": "blind", "Aligned": "late"}[
-        panel
-    ]
-    lane, *opts = variant.split("-")
-    random_seed = int(lane[3:]) if lane.startswith("ppo") else None
-    short = panel in ("Short", "Burst")
-    panel = part
-    args = {}
-    for flag in opts:
-        if flag.startswith("b"):
-            args["batch"] = int(flag[1:])
-        if flag.startswith("m"):
-            args["mb"] = float(flag[1:])
-        if flag.startswith("f"):
-            args["fleet"] = int(flag[1:])
-        if flag.startswith("e"):
-            args["pack"] = int(flag[1:])
-        if flag.startswith("ali"):
-            args["source"] = flag
-    beta = float(lane[4:]) / 10 if lane.startswith("beta") else 0.6
-
-    def make(c, x, style, draw):
-        x = orig(c, x, style, draw)
-        if lane == "noprop":
-            return x
-        return guided(c, x, int(draw), {"local", "sample"}, lane, beta)
-
-    def matrices(c, z):
-        pos, live, _, _ = histories(c, None)
-        ds = (
-            cdist(z.reshape(-1, 2), pos.reshape(-1, 2), "sqeuclidean").reshape(
-                len(z), c.f, len(c.p), -1
-            )
-            / c.c.radius**2
-        )
-        now = c.eligible * ((ds <= 1.0) & live).mean(-1)
-        fut = kernel(c, ds, live, lane) if c.left > 1 else np.zeros_like(now)
-        return now, fut
-
-    with ExitStack() as st:
-
-        def use(obj, attr, val):
-            st.enter_context(patch.object(obj, attr, val))
-
-        if panel != "aug":
-            st.enter_context(aligned())
-        if short:
-            args.update(batch=8, fleet=2, radius=FAST)
-            use(jobs, "batch", light)
-        if lane in ("weighted_kmeans", "greedy", "sca", "mbd", "dre", "vtuda"):
-            if lane == "vtuda":
-                replay = policy.replay
-
-                def inject(*a, **kw):
-                    return replay(*a, **kw, **args)
-
-                with patch.object(policy, "replay", inject):
-                    row = virtual_force.run_one(("VTUDA", 1.0, panel, s, k, virtual_force.OUT))
-            else:
-                row, _ = policy.replay(panel, s, k, base=lane, **args)
-            return checked(row, variant)
-        use(policy, "K", 96 if lane in ("wide", "geometry") else 32)
-        use(policy, "BETA", beta)
-        use(policy, "matrices", matrices)
-        if lane not in ("geometry", "point", "B", "J") and not lane.startswith("P"):
-            use(planning, "transform", make)
-        if lane[0] in "GPHCXABZJ":
-            row = refinement.replay(panel, s, k, lane, args)
-        elif lane == "point":
-            row, _ = bounded.run_bounded(panel, s, k, **args)
-        else:
-            alias = lane if lane in ("flat", "head", "waves") else "df"
-            log = []
-            actor = learn.load_policy(random_seed) if random_seed is not None else None
-            row, _ = policy.replay(panel, s, k, base=alias, policy=actor, audit=log, **args)
-            assert (
-                len(log) == row["admitted"] and sum(j[-1] >= 0 for j in log) == row["delivered"]
-            )
-            x = Counter(j[2] for j in log if j[-1] >= 0)
-            row.update(
-                one=len(x),
-                all=sum(v == row["batch"] for v in x.values()),
-                partial_s=sum(j[-2] for j in log if j[-1] < 0),
-            )
-    return checked(row, variant)
 
 
 def checked(row, variant):

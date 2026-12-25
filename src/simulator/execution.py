@@ -11,6 +11,9 @@ import json, hashlib, time, math
 import numpy as np
 
 
+MAX_AGE = 4  # Job lifetime in slots; all submissions remain counted.
+
+
 def run(
     part,
     session,
@@ -95,7 +98,10 @@ def run(
                 accepted[v] = jobs.batch(part, session, seed, v, batch, source)
                 queues[v] = accepted[v][:]
                 first[v] = t
-        ids = [v for v in now if queues[v]]
+        ids = [v for v in now if queues[v] and t-first[v] < MAX_AGE]
+        stats["waiting"] += len(ids)
+        stats["more_than_fleet"] += int(len(ids)>fleet)
+        stats["active"] += int(bool(ids))
         if guard.grounded and age == 8:
             guard = sim.new_guard(fleet, pack)
             age = 0
@@ -127,6 +133,7 @@ def run(
             w = 16 * span
             z = np.zeros_like(w)
             c = Context(guard, case, ids, p, pred, np.column_stack([w, z, span, z, w]))
+            stats["inrange"] += int(np.sum(c.eligible.any(axis=0)))
             c.left = 60 - t
             c.bonus = bonus
             c.granted = np.array([rx[v] for v in ids])
@@ -227,6 +234,10 @@ def run(
         refs.append((v, [(j.ref, j.length) for j in group]))
         for i, j in enumerate(group):
             done = j.finish >= 0
+            assert not done or 1+j.finish-first[v]<=MAX_AGE
+            if done:
+                for cut in (1,2,3,4,6,8,12):
+                    stats["by"+str(15*cut)] += int(1+j.finish-first[v]<=cut)
             assert done == (abs(j.elapsed - j.length) < 1e-9)
             count["partial"] += int(not done and j.grants > 0)
             count["delay"] += T * (1 + j.finish - first[v]) if done else 0.0
@@ -280,7 +291,7 @@ def run(
     row.update(
         {
             k: stats[k]
-            for k in "switches booked blocked absent lost grants attempts migrations tx_s checked shortened off swaps fallbacks timeout calls decisions policy_s max_s".split()
+            for k in "waiting more_than_fleet active inrange by15 by30 by45 by60 by90 by120 by180 switches booked blocked absent lost grants attempts migrations tx_s checked shortened off swaps fallbacks timeout calls decisions policy_s max_s".split()
         }
     )
     return row, rewards

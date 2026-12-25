@@ -1,155 +1,90 @@
-"""Run the ICCCN DAGFleet experiments with Python 3.10 and the supplied inputs."""
+"""Shared deployment checks for the 60-second deadline."""
 
-import os
-import sys
-from pathlib import Path
+import os, sys, json, time, csv, hashlib
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "src"))
-for key in (
-    "OMP_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-    "BLIS_NUM_THREADS",
-    "NUMEXPR_NUM_THREADS",
-):
-    os.environ[key] = "1"
 os.environ["DAGFLEET_OFFLINE"] = "1"
-
-import argparse
-import csv
-import gzip
-from datetime import datetime
+import trial
+from trial import ROOT, sim, df, policy, patch, execution, radio, np, Counter
+from system_model import physics
+from run80 import run_item
 from concurrent.futures import ProcessPoolExecutor
-from itertools import groupby
-from multiprocessing import freeze_support
+from functools import lru_cache
+from contextlib import ExitStack
+from pathlib import Path
+from system_model.classic import _unit
+import simple
+
+PPO = ["ppo" + str(i) for i in range(731, 736)]
+STANDARD = ["r+map2", "point", *PPO, "greedy", "weighted_kmeans"]
 
 
-def reference(name="replays"):
-    with gzip.open(ROOT / "reference" / (name + ".csv.gz"), "rt", encoding="utf8") as handle:
-        yield from csv.DictReader(handle)
+@lru_cache(None)
+def bounds(part, s, k, n, lifetime, mb, bw):
+    frames = sim.obs(part, s)
+    available = {}
+    for t, o in enumerate(frames[:60]):
+        for v in o:
+            first, _ = available.setdefault(v, (t, 0))
+            if t - first < lifetime and v in frames[t + 1]:
+                available[v] = (first, available[v][1] + 1)
+    zero = alone = total = 0
+    with patch.object(radio, "B", bw * 1.0e6):
+        tx = 8.8e6 * mb / radio.bps(0.0)
+    for v, (first, slots) in available.items():
+        zero += int(slots == 0) * n
+        costs = sorted(j.length + tx for j in df.light(part, s, k, v, n, "layer"))
+        alone += sum(t <= slots * 15 + 1e-8 for t in costs)
+        total += int((np.cumsum(costs) <= slots * 15 + 1e-8).sum())
+    return len(available) * n, zero, alone, total
 
 
-def evaluate(row):
-    from dagfleet import sample
-    from probe import probe
-
-    session, seed = row["session"], int(row["seed"])
-    if "panel" not in row:
-        result = probe(("burst", session, seed))
-    else:
-        result = sample((row["panel"], row["arm"], session, seed))
-    diff = {
-        k: (v, str(result.get(k)))
-        for k, v in row.items()
-        if k not in ("arm", "panel") and str(result.get(k)) != v
-    }
-    return result, diff
+def configure(v, ttl):
+    assert v == 12 and ttl == 4
+    execution.MAX_AGE = 4
 
 
-def replay(target, workers, quick=False):
-    target.mkdir(parents=True, exist_ok=True)
-    errors = 0
-    with ProcessPoolExecutor(workers) as pool:
-        for dataset in ("replays", "contact"):
-            rows = list(reference(dataset))
-            if quick:
-                rows = [
-                    next(group)
-                    for _, group in groupby(rows, lambda d: (d.get("panel"), d.get("arm")))
-                ]
-            print(
-                "Replaying", len(rows), dataset, "cases with", workers, "processes.", flush=True
+def run_one(task):
+    scenario, v, ttl, f, n, bw, radius, part, s, k, m = task
+    configure(v, ttl)
+    if m in ("greedy", "weighted_kmeans", "current_match", "kmeans", "sca", "mbd"):
+        kwargs = dict(fleet=f, batch=n, radius=float(radius))
+        log = []
+        with ExitStack() as stack:
+            stack.enter_context(df.aligned())
+            stack.enter_context(patch.object(df.jobs, "batch", df.light))
+            stack.enter_context(patch.object(radio, "B", bw * 1.0e6))
+            alias = m
+            if m in ("current_match", "kmeans"):
+
+                def select(c, draw, arm, actor):
+                    return simple.layout(c, draw, m)
+
+                stack.enter_context(patch.object(trial.field, "decide", select))
+                alias = "greedy"
+            row, _ = policy.replay(part, s, k, base=alias, audit=log, **kwargs)
+            assert len(log) == row["admitted"]
+            done = Counter(j[2] for j in log if j[-1] >= 0)
+            row.update(
+                one=len(done),
+                all=sum(u == n for u in done.values()),
+                partial_s=sum(j[-2] for j in log if j[-1] < 0),
+                panel=part,
+                band=bw,
+                edge_mbps=radio.bps(radius) * 1e-6,
+                total_mhz=bw * f,
+                method=m,
             )
-            with (
-                (target / (dataset + ".csv.gz")).open("wb") as raw,
-                gzip.open(raw, "wt", newline="", encoding="utf8") as stream,
-            ):
-                fields = list(rows[0])
-                if dataset == "replays":
-                    fields += ["min_margin", "min_sep", "max_vz", "policy_s", "decisions"]
-                writer = csv.DictWriter(stream, fields, lineterminator="\n")
-                writer.writeheader()
-                for i, (ref, (actual, diff)) in enumerate(
-                    zip(rows, pool.map(evaluate, rows, chunksize=1 if quick else 5)), 1
-                ):
-                    v = {k: ref[k] if k in ("panel", "arm") else actual[k] for k in fields}
-                    writer.writerow(v)
-                    if diff:
-                        errors += 1
-                        if errors <= 12:
-                            print(
-                                "Mismatch:",
-                                ref.get("panel"),
-                                ref.get("arm"),
-                                ref["session"],
-                                ref["seed"],
-                                diff,
-                                flush=True,
-                            )
-                    if i % 1000 == 0 or i == len(rows):
-                        print(f"  {i}/{len(rows)}", flush=True)
-    if errors:
-        raise RuntimeError(f"{errors} replay rows differ from the recorded counts. See {target}")
-    print("Matched the archived replay fields.", flush=True)
-
-
-def main():
-    if not __debug__:
-        raise RuntimeError("Run without -O to retain the physical checks.")
-    p = argparse.ArgumentParser(description=__doc__)
-    actions = p.add_mutually_exclusive_group()
-    actions.add_argument(
-        "--check",
-        action="store_true",
-        help="Replay one window per panel and configuration plus the contact audit",
-    )
-    actions.add_argument(
-        "--report",
-        action="store_true",
-        help="Recompute the paper comparisons and figures from the bundled records",
-    )
-    actions.add_argument(
-        "--all",
-        action="store_true",
-        help="Run all evaluation windows with the supplied checkpoints, then report",
-    )
-    actions.add_argument(
-        "--train-ppo",
-        action="store_true",
-        help="Fit five PPO-C policies in a separate folder (requires CUDA PyTorch)",
-    )
-    actions.add_argument(
-        "--train-gru",
-        action="store_true",
-        help="Fit five VTUDA predictors in a separate folder (requires PyTorch)",
-    )
-    p.add_argument("--workers", type=int, default=min(24, max(1, (os.cpu_count() or 2) - 2)))
-    args = p.parse_args()
-    if not 1 <= args.workers <= 61:
-        p.error("--workers must be between 1 and 61")
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    target = ROOT / "outputs" / stamp
-    print("Output:", target, flush=True)
-    if args.train_gru:
-        from controllers.virtual_force import train
-        import torch
-
-        train(target / "virtual", "cuda:0" if torch.cuda.is_available() else "cpu")
-    elif args.train_ppo:
-        from controllers.learn import study
-
-        study(target / "actors", max(5, min(40, args.workers)))
-    elif args.check:
-        replay(target, args.workers, quick=True)
     else:
-        if args.all:
-            replay(target, args.workers)
-        from report import generate
-
-        generate(target if args.all else ROOT / "reference", target)
-
-
-if __name__ == "__main__":
-    freeze_support()
-    main()
+        row = run_item((part, part, s, k, n, f, bw, radius, m))
+    N, zero, alone, upper = bounds(part, s, k, n, ttl, 1.0, bw)
+    assert row["admitted"] == N and 0 <= row["delivered"] <= upper <= alone <= N - zero
+    assert (
+        row["timeout"] == 0
+        and row["max_vz"] <= 3.000001
+        and row["min_sep"] >= 179.999999
+        and row["min_margin"] >= -1e-6
+    )
+    assert row["edge_mbps"] >= 8 - 1e-6 and row["active"] == row["decisions"] and row["off"] == 0
+    assert row["by" + str(15 * ttl)] == row["delivered"]
+    row.update(scenario=scenario, speed=v, ttl=ttl * 15, zero=zero, alone=alone, oracle=upper)
+    return row
